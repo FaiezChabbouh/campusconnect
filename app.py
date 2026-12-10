@@ -1,3 +1,4 @@
+import os
 import json
 import ipaddress
 from urllib.parse import urlparse
@@ -482,4 +483,4 @@ def oauth_callback():
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5002)
+    app.run(host="0.0.0.0", debug=False, port=int(os.getenv("PORT", 5002)))
