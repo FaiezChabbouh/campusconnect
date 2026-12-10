@@ -407,21 +407,25 @@ def campusid_authorize():
     redirect_uri = request.values.get("redirect_uri", "")
     state = request.values.get("state", "")
 
-    db = get_db()
-    accounts = db.execute("SELECT username, display_name FROM campusid_accounts").fetchall()
-
     allowed_redirect_uris = {
         "http://localhost:5000/callback",
         "http://localhost:8080/callback",
     }
+    if redirect_uri and redirect_uri not in allowed_redirect_uris:
+        return json_error("redirect_uri non autorise.", 400)
+
+    db = get_db()
+    accounts = db.execute("SELECT username, display_name FROM campusid_accounts").fetchall()
+
     if request.method == "POST":
-        chosen = request.form.get("campusid_username")
-        if redirect_uri not in allowed_redirect_uris:
+        if not redirect_uri or redirect_uri not in allowed_redirect_uris:
             return json_error("redirect_uri non autorise.", 400)
+        safe_redirect_uri = next(u for u in allowed_redirect_uris if u == redirect_uri)
+        chosen = request.form.get("campusid_username")
         code = secrets.token_urlsafe(16)
         OAUTH_CODES[code] = chosen
-        separator = "&" if "?" in redirect_uri else "?"
-        return redirect(f"{redirect_uri}{separator}code={code}&state={state}")
+        separator = "&" if "?" in safe_redirect_uri else "?"
+        return redirect(f"{safe_redirect_uri}{separator}code={code}&state={state}")
 
     return render_template(
         "campusid_authorize.html",
@@ -451,8 +455,9 @@ def oauth_callback():
     import requests as http
 
     code = request.args.get("code")
-    if not code:
-        return json_error("Code manquant.", 400)
+    state = request.args.get("state")
+    if not code or not state:
+        return json_error("Code ou state manquant.", 400)
 
     resp = http.post("http://127.0.0.1:5002/campusid/token", json={"code": code})
     if resp.status_code != 200:
