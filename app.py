@@ -1,3 +1,7 @@
+import os
+import json
+import ipaddress
+from urllib.parse import urlparse
 """campusconnect - API volontairement vulnerable pour le TP2 (ARSI 3eme annee).
 
 Neuf failles intentionnelles, couvrant les blocs A a I du TP2 :
@@ -156,8 +160,6 @@ def get_profile(user_id):
         "email": user["email"],
         "role": user["role"],
         "bio": user["bio"],
-        "password_hash": user["password_hash"],
-        "campusid_username": user["campusid_username"],
     })
 
 
@@ -177,7 +179,7 @@ def update_profile(user_id):
     # VULNERABILITE E : mass assignment. Tous les champs du JSON recu sont
     # acceptes tels quels, y compris "role" -- un attaquant peut s'auto-
     # promouvoir admin en ajoutant simplement "role": "admin" au corps.
-    allowed_passthrough = {"email", "bio", "role"}  # 'role' ne devrait jamais y figurer
+    allowed_passthrough = {"email", "bio"}
     updates = {k: v for k, v in data.items() if k in allowed_passthrough}
     if updates:
         set_clause = ", ".join(f"{k} = ?" for k in updates)
@@ -270,13 +272,26 @@ def set_avatar_from_url(user_id):
         return json_error("Authentification requise.", 401)
 
     data = request.get_json(force=True) or {}
-    url = data.get("url", "")
+    url = (data.get("url") or "").strip()
     if not url:
         return json_error("Parametre 'url' requis.", 400)
 
+    parsed = urlparse(url)
+    allowed_hosts = {"localhost", "127.0.0.1"}
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or host not in allowed_hosts:
+        return json_error("URL ou hote non autorise.", 400)
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_unspecified:
+            return json_error("Adresse IP cible interdite.", 400)
+    except ValueError:
+        pass
+
     import requests as http_client
     try:
-        resp = http_client.get(url, timeout=3)
+        resp = http_client.get(url, timeout=3, allow_redirects=False)
         preview = resp.text[:300]
         return jsonify({
             "message": "Avatar recupere.",
@@ -285,7 +300,6 @@ def set_avatar_from_url(user_id):
         })
     except Exception as exc:
         return json_error(f"Impossible de recuperer l'URL : {exc}", 502)
-
 
 # ---------------------------------------------------------------------------
 # Bloc H : Deserialisation non securisee
@@ -309,7 +323,7 @@ def export_profile(user_id):
         return json_error("Utilisateur introuvable.", 404)
 
     backup = {"username": user["username"], "bio": user["bio"], "email": user["email"]}
-    blob = base64.b64encode(pickle.dumps(backup)).decode()
+    blob = base64.b64encode(json.dumps(backup).encode("utf-8")).decode()
     return jsonify({"backup": blob})
 
 
@@ -334,7 +348,10 @@ def import_profile():
         return json_error("Parametre 'backup' requis.", 400)
 
     try:
-        restored = pickle.loads(base64.b64decode(blob))
+        raw_json = base64.b64decode(blob).decode("utf-8")
+        restored = json.loads(raw_json)
+        if not isinstance(restored, dict):
+            return json_error("Format de sauvegarde invalide.", 400)
     except Exception as exc:
         return json_error(f"Sauvegarde invalide : {exc}", 400)
 
@@ -391,19 +408,25 @@ def campusid_authorize():
     redirect_uri = request.values.get("redirect_uri", "")
     state = request.values.get("state", "")
 
+    allowed_redirect_uris = {
+        "http://localhost:5000/callback",
+        "http://localhost:8080/callback",
+    }
+    if redirect_uri and redirect_uri not in allowed_redirect_uris:
+        return json_error("redirect_uri non autorise.", 400)
+
     db = get_db()
     accounts = db.execute("SELECT username, display_name FROM campusid_accounts").fetchall()
 
     if request.method == "POST":
+        if not redirect_uri or redirect_uri not in allowed_redirect_uris:
+            return json_error("redirect_uri non autorise.", 400)
+        safe_redirect_uri = next(u for u in allowed_redirect_uris if u == redirect_uri)
         chosen = request.form.get("campusid_username")
-        # VULNERABILITE D : redirect_uri n'est JAMAIS verifie contre une
-        # liste blanche enregistree pour client_id. N'importe quelle valeur
-        # est acceptee : le code d'autorisation peut etre redirige vers
-        # un serveur controle par un attaquant.
         code = secrets.token_urlsafe(16)
         OAUTH_CODES[code] = chosen
-        separator = "&" if "?" in redirect_uri else "?"
-        return redirect(f"{redirect_uri}{separator}code={code}&state={state}")
+        separator = "&" if "?" in safe_redirect_uri else "?"
+        return redirect(f"{safe_redirect_uri}{separator}code={code}&state={state}")
 
     return render_template(
         "campusid_authorize.html",
@@ -433,8 +456,9 @@ def oauth_callback():
     import requests as http
 
     code = request.args.get("code")
-    if not code:
-        return json_error("Code manquant.", 400)
+    state = request.args.get("state")
+    if not code or not state:
+        return json_error("Code ou state manquant.", 400)
 
     resp = http.post("http://127.0.0.1:5002/campusid/token", json={"code": code})
     if resp.status_code != 200:
@@ -459,4 +483,4 @@ def oauth_callback():
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5002)
+    app.run(host="0.0.0.0", debug=False, port=int(os.getenv("PORT", 5002)))

@@ -1,0 +1,7 @@
+venv/
+__pycache__/
+*.pyc
+*.bak
+*.tar
+*.cdx.json
+lab-secrets.env
